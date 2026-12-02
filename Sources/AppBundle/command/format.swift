@@ -162,6 +162,7 @@ extension FormatVar {
                     case .windowIsFullscreen: .success(.bool(w.window.isFullscreen))
                     case .windowTitle: .success(.string(w.title.orDie("Title wasn't prefetched")))
                     case .windowLayout, .windowParentContainerLayout: toLayoutResult(w: w.window)
+                    case .windowAppIndex: .success(.int(w.window.appWindowIndex))
                 }
             case (.workspace(let w), .workspace(let f)):
                 return switch f {
@@ -184,6 +185,7 @@ extension FormatVar {
                     case .appPid: .success(.int(a.pid))
                     case .appExecPath: .success(.string(a.execPath ?? "NULL-APP-EXEC-PATH"))
                     case .appBundlePath: .success(.string(a.bundlePath ?? "NULL-APP-BUNDLE-PATH"))
+                    case .appWindowCount: .success(.int(a.windowsByAppearance.count))
                 }
             default: break
         }

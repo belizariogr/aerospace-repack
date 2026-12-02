@@ -9,11 +9,26 @@ open class Window: TreeNode, Hashable {
     var noOuterGapsInFullscreen: Bool = false
     var layoutReason: LayoutReason = .standard
     var lifeStatus: WindowLifeStatus = .alive
+    /// The smaller the value, the earlier the window was created. Used to order the windows of the same app
+    let appearanceOrder: UInt64
+    /// How AeroSpace heuristics classified the window. Dialogs and popups are not tiled by default
+    var axWindowType: AxUiElementWindowType = .window
+    /// `%{window-app-index}` at the time on-window-detected callbacks were run for the window the last time
+    var lastEvaluatedAppWindowIndex: Int? = nil
 
     @MainActor
-    init(id: OpaqueWindowId, _ app: any AbstractApp, lastFloatingSize: CGSize?, parent: NonLeafTreeNodeObject, adaptiveWeight: CGFloat, index: Int) {
+    init(
+        id: OpaqueWindowId,
+        _ app: any AbstractApp,
+        lastFloatingSize: CGSize?,
+        parent: NonLeafTreeNodeObject,
+        adaptiveWeight: CGFloat,
+        index: Int,
+        appearanceOrder: UInt64? = nil,
+    ) {
         self.windowId = id
         self.app = app
+        self.appearanceOrder = appearanceOrder ?? id.rawId
         self.lastFloatingSize = lastFloatingSize
         super.init(parent: parent, adaptiveWeight: adaptiveWeight, index: index)
     }

@@ -6,3 +6,5 @@ Different apps implement tabs differently. Apps that use native tabs: Finder.app
 %{window-is-fullscreen}:: Boolean. Is window in fullscreen by `aerospace fullscreen` command
 %{window-layout}:: String. An alias for `%{window-parent-container-layout}`
 %{window-parent-container-layout}:: String. The layout (`v_tiles`, `h_tiles`, `v_accordion`, `h_accordion`, `floating`) of the window's parent container.
+%{window-app-index}:: Number. 1-based position of the window among `%{app-window-count}` windows of its application, ordered by the window creation time. Minimized windows keep their position. `0` if the window is not counted (e.g. it is a dialog or a popup).
+If xref:guide.adoc#on-window-detected-callback[on-window-detected] callbacks use the variable, AeroSpace re-runs the callbacks for a window whenever its position changes (e.g. the earlier window of the same application is closed).

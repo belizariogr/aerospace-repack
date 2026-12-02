@@ -43,6 +43,7 @@ func runHeavyCompleteRefreshSession(
             updateTrayText()
             SecureInputPanel.shared.refresh()
             try await normalizeLayoutReason()
+            await reevaluateOnWindowDetectedIfAppWindowIndexChanged()
             if shouldLayoutWorkspaces { try await layoutWorkspaces() }
         }
     }
@@ -146,6 +147,8 @@ private func refresh() async throws {
         }
     }
     for (app, windows) in mapping {
+        // Register in the creation order, so that on-window-detected callbacks see a stable %{window-app-index}
+        let windows = windows.sorted { (app.nativeWindowId(of: $0.key) ?? 0) < (app.nativeWindowId(of: $1.key) ?? 0) }
         for (windowId, lifeStatus) in windows {
             try await MacWindow.getOrRegister(windowId: windowId, macApp: app).lifeStatus = lifeStatus
         }

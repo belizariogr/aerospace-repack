@@ -16,7 +16,17 @@ final class MacWindow: Window {
         index: Int,
     ) {
         self.macApp = actor
-        super.init(id: id, actor, lastFloatingSize: lastFloatingSize, parent: parent, adaptiveWeight: adaptiveWeight, index: index)
+        super.init(
+            id: id,
+            actor,
+            lastFloatingSize: lastFloatingSize,
+            parent: parent,
+            adaptiveWeight: adaptiveWeight,
+            index: index,
+            // macOS assigns native window IDs in ascending order, so they reflect the creation order.
+            // Unlike OpaqueWindowId, which reflects the order AeroSpace registers windows in (e.g. focused window first on startup)
+            appearanceOrder: actor.nativeWindowId(of: id).map(UInt64.init),
+        )
     }
 
     @MainActor static var allWindowsMap: [OpaqueWindowId: MacWindow] = [:]
@@ -27,7 +37,7 @@ final class MacWindow: Window {
     static func getOrRegister(windowId: OpaqueWindowId, macApp: MacApp) async throws -> MacWindow {
         if let existing = allWindowsMap[windowId] { return existing }
         let rect = try await macApp.getAxRect(windowId, .cancellable)
-        let data = try await unbindAndGetBindingDataForNewWindow(
+        let (data, axWindowType) = try await unbindAndGetBindingDataForNewWindow(
             windowId,
             macApp,
             isStartup
@@ -40,6 +50,7 @@ final class MacWindow: Window {
         // atomic synchronous section
         if let existing = allWindowsMap[windowId] { return existing }
         let window = MacWindow(windowId, macApp, lastFloatingSize: rect?.size, parent: data.parent, adaptiveWeight: data.adaptiveWeight, index: data.index)
+        window.axWindowType = axWindowType
         allWindowsMap[windowId] = window
 
         try await debugWindowsIfRecording(window, .cancellable)
@@ -281,22 +292,35 @@ final class MacWindow: Window {
 extension Window {
     @MainActor
     func relayoutWindow(on workspace: Workspace, _ cm: CancellationMode, forceTile: Bool = false) async throws {
-        let data = forceTile
-            ? unbindAndGetBindingDataForNewTilingWindow(workspace, window: self)
-            : try await unbindAndGetBindingDataForNewWindow(self.asMacWindow().windowId, self.asMacWindow().macApp, workspace, window: self, cm)
+        let data: BindingData
+        if forceTile {
+            data = unbindAndGetBindingDataForNewTilingWindow(workspace, window: self)
+        } else {
+            let axWindowType: AxUiElementWindowType
+            (data, axWindowType) = try await unbindAndGetBindingDataForNewWindow(self.asMacWindow().windowId, self.asMacWindow().macApp, workspace, window: self, cm)
+            self.axWindowType = axWindowType
+        }
         bind(to: data.parent, adaptiveWeight: data.adaptiveWeight, index: data.index)
     }
 }
 
 // The function is private because it's unsafe. It leaves the window in unbound state
 @MainActor
-private func unbindAndGetBindingDataForNewWindow(_ windowId: OpaqueWindowId, _ macApp: MacApp, _ workspace: Workspace, window: Window?, _ cm: CancellationMode) async throws -> BindingData {
+private func unbindAndGetBindingDataForNewWindow(
+    _ windowId: OpaqueWindowId,
+    _ macApp: MacApp,
+    _ workspace: Workspace,
+    window: Window?,
+    _ cm: CancellationMode,
+) async throws -> (BindingData, AxUiElementWindowType) {
     let windowLevel = try await macApp.getWindowLevel(windowId, cm)
-    return switch try await macApp.getAxUiElementWindowType(windowId, windowLevel, cm) {
+    let axWindowType = try await macApp.getAxUiElementWindowType(windowId, windowLevel, cm)
+    let data = switch axWindowType {
         case .popup: BindingData(parent: macosPopupWindowsContainer, adaptiveWeight: WEIGHT_AUTO, index: INDEX_BIND_LAST)
         case .dialog: BindingData(parent: workspace.floatingWindowsContainer, adaptiveWeight: WEIGHT_AUTO, index: INDEX_BIND_LAST)
         case .window: unbindAndGetBindingDataForNewTilingWindow(workspace, window: window)
     }
+    return (data, axWindowType)
 }
 
 // The function is private because it's unsafe. It leaves the window in unbound state
@@ -345,6 +369,12 @@ func onWindowDetected(_ env: CmdEnv, _ io: CmdIo, _ window: Window) async -> Int
         appBundleId: window.app.rawAppBundleId,
         appName: window.app.name,
     ))
+    return await runOnWindowDetectedCallbacks(env, io, window)
+}
+
+@MainActor
+func runOnWindowDetectedCallbacks(_ env: CmdEnv, _ io: CmdIo, _ window: Window) async -> Int32ExitCode {
+    window.lastEvaluatedAppWindowIndex = window.appWindowIndex
     var lastExitCode = Int32ExitCode.succ
     for callback in config.onWindowDetected where await callback.matches(window) {
         lastExitCode = await callback.run.run(env.withWindowId(window.windowId), io)

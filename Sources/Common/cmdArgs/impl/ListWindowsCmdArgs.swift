@@ -183,6 +183,7 @@ public enum FormatVar: RawRepresentable, Equatable, CaseIterable, Sendable {
         case windowTitle = "window-title"
         case windowLayout = "window-layout" // An alias for windowParentContainerLayout
         case windowParentContainerLayout = "window-parent-container-layout"
+        case windowAppIndex = "window-app-index"
     }
 
     public enum WorkspaceFormatVar: String, Equatable, CaseIterable, Sendable {
@@ -198,6 +199,7 @@ public enum FormatVar: RawRepresentable, Equatable, CaseIterable, Sendable {
         case appPid = "app-pid"
         case appExecPath = "app-exec-path"
         case appBundlePath = "app-bundle-path"
+        case appWindowCount = "app-window-count"
     }
 
     public enum MonitorFormatVar: String, Equatable, CaseIterable, Sendable {

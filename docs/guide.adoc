@@ -857,6 +857,27 @@ on-window-detected = [
     # Other callbacks...
 ]
 ----
+. Tile only the first window of an app, and float the windows it opens later (e.g. an incoming call window of a messenger)
++
+[source,toml]
+----
+on-window-detected = [
+    # Other callbacks...
+    {
+        if = 'test %{app-bundle-id} = net.whatsapp.WhatsApp && test %{window-app-index} = 1',
+        run = 'layout tiling', # or 'fullscreen on'
+    },
+    { if = 'test %{app-bundle-id} = net.whatsapp.WhatsApp', run = 'layout floating' },
+    # Other callbacks...
+]
+----
++
+`%{window-app-index}` is the position of the window among the windows of its app, ordered by the window creation time.
+Minimized windows keep their position.
+Windows that AeroSpace doesn't tile by default (dialogs and popups) are not counted, their `%{window-app-index}` is `0`.
+When the position changes, the callbacks are re-run for the window.
+For example, if the app shows a splash screen and then the main window, the main window is floated first,
+but once the splash screen is closed, the main window becomes the first window and gets tiled.
 
 == Common pitfall: keyboard keys handling
 
