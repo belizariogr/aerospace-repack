@@ -21,7 +21,7 @@ An i3-like tiling window manager for macOS, based on [AeroSpace](https://github.
 AeroSpace can manage the macOS Dock: when the workspace on the monitor with the Dock has tiling windows, the Dock is hidden,
 and the windows take the space that the Dock used to occupy. Otherwise, the Dock is shown.
 
-![Auto-hide Dock demo: the Dock is shown on an empty workspace and hidden on a workspace with a tiling window](./docs/assets/auto-hide-dock.webp)
+![Auto-hide Dock demo: the Dock is hidden by a tiling window or by a floating window that overlaps it](./docs/assets/auto-hide-dock.webp)
 
 **Motivation.** The goal is to reproduce on macOS what docks on Linux already do:
 "Intelligent autohide" in Dash to Dock (GNOME), "Dodge windows" in KDE Plasma panels, and "Intelligent hide" in Plank.
