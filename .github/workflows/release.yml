@@ -10,7 +10,7 @@ on:
 jobs:
   release:
     name: release
-    runs-on: macos-26
+    runs-on: xcode-27 # The same as in build.yml
     timeout-minutes: 90
     permissions:
       contents: write # Create the release

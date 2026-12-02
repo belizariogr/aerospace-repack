@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Arguments are forwarded to periphery
 cd "$(dirname "$0")"
 source ./script/setup.sh
 
@@ -23,5 +24,6 @@ else
         ./.deps/periphery/periphery scan --quiet \
             --strict \
             --disable-redundant-public-analysis \
-            --no-superfluous-ignore-comments
+            --no-superfluous-ignore-comments \
+            "$@"
 fi

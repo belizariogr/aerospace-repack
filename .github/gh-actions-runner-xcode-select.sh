@@ -6,6 +6,6 @@ set -o pipefail # Any command failed in the pipe fails the whole pipe
 
 sw_vers -productVersion
 # Xcode version affects the target macOS SDK that we compile against + different Xcodes bundle different Swift verions
-if sw_vers -productVersion | grep -qE "^(15|26)"; then # #macos15 #macos26
-  sudo xcode-select -s "$XCODE_26_DEVELOPER_DIR"
-fi
+# The default Xcode of the image may be older than the latest installed one
+sudo xcode-select -s "$XCODE_27_DEVELOPER_DIR"
+xcodebuild -version

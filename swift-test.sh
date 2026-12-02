@@ -5,7 +5,7 @@ source ./script/setup.sh
 events=.swift-testing-events.jsonl
 rm -f "$events"
 
-if swift test --event-stream-output-path "$events" --event-stream-version 0 |
+if swift test "$@" --event-stream-output-path "$events" --event-stream-version 0 |
     sed -E '/^[^[:space:]]+ +(Test|Suite) [^[:space:]]+ (started|passed after)/d' |
     # Replace colons with semicolons in dates to avoid treating these lines as files in vim
     sed -E 's/:/;/g'
