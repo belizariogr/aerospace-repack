@@ -125,10 +125,10 @@ Videos about AeroSpace:
 ## Development
 
 - Setup, build and tests: [dev-docs/development.md](./dev-docs/development.md)
-- Signed and notarized release:
-  `./script/build-signed-release.sh --build-version <version> --codesign-identity "Developer ID Application: ..."`
-  (see the script header for the notarization credentials).
-  Release versions are named `<upstream base version>-Repack.<n>`, e.g. `0.21.3-Repack.1`.
+- Release: push an annotated tag named `v<upstream base version>-Repack.<n>` that is on `main`, e.g. `v0.21.3-Repack.2`.
+  [The release workflow](./.github/workflows/release.yml) builds, signs, notarizes and publishes it. The tag body becomes the release notes.
+- Signing credentials: copy [`.env.example`](./.env.example) to `.env` (ignored by Git) and upload them to GitHub Secrets with `./script/setup-github-secrets.sh`.
+- Signed and notarized release on your Mac: `./script/build-signed-release.sh --build-version <version>` (uses the same `.env`).
 
 ## macOS compatibility
 

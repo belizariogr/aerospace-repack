@@ -4,17 +4,21 @@
 # The result can be installed on another Mac without removing the quarantine attribute.
 #
 # Usage:
-#   ./script/build-signed-release.sh --build-version 0.21.4-Repack.1 \
-#       --codesign-identity "Developer ID Application: Name (TEAMID)"
+#   ./script/build-signed-release.sh --build-version 0.21.3-Repack.2 \
+#       [--codesign-identity "Developer ID Application: Name (TEAMID)"]
 #
-# Notarization credentials, one of:
-#   AEROSPACE_NOTARY_PROFILE  keychain profile created with `xcrun notarytool store-credentials`
-#   AEROSPACE_NOTARY_APPLE_ID + AEROSPACE_NOTARY_PASSWORD (app-specific password) + AEROSPACE_NOTARY_TEAM_ID
+# The identity and the notarization credentials are taken from .env (see .env.example) or from the environment:
+#   MACOS_CODESIGN_IDENTITY
+#   MACOS_NOTARY_APPLE_ID + MACOS_NOTARY_PASSWORD (app-specific password) + MACOS_TEAM_ID
+#   or AEROSPACE_NOTARY_PROFILE  keychain profile created with `xcrun notarytool store-credentials`
+#
+# .github/workflows/release.yml runs this script when a release tag is pushed.
 cd "$(dirname "$0")/.."
 source ./script/setup.sh
+if test -f .env; then source ./.env; fi
 
 build_version=''
-codesign_identity="${AEROSPACE_CODESIGN_IDENTITY:-}"
+codesign_identity="${MACOS_CODESIGN_IDENTITY:-}"
 while test $# -gt 0; do
     case $1 in
         --build-version) build_version="$2"; shift 2;;
@@ -32,10 +36,10 @@ fi
 
 if test -n "${AEROSPACE_NOTARY_PROFILE:-}"; then
     notary_args=(--keychain-profile "$AEROSPACE_NOTARY_PROFILE")
-elif test -n "${AEROSPACE_NOTARY_APPLE_ID:-}" && test -n "${AEROSPACE_NOTARY_PASSWORD:-}" && test -n "${AEROSPACE_NOTARY_TEAM_ID:-}"; then
-    notary_args=(--apple-id "$AEROSPACE_NOTARY_APPLE_ID" --password "$AEROSPACE_NOTARY_PASSWORD" --team-id "$AEROSPACE_NOTARY_TEAM_ID")
+elif test -n "${MACOS_NOTARY_APPLE_ID:-}" && test -n "${MACOS_NOTARY_PASSWORD:-}" && test -n "${MACOS_TEAM_ID:-}"; then
+    notary_args=(--apple-id "$MACOS_NOTARY_APPLE_ID" --password "$MACOS_NOTARY_PASSWORD" --team-id "$MACOS_TEAM_ID")
 else
-    echo "Set AEROSPACE_NOTARY_PROFILE, or AEROSPACE_NOTARY_APPLE_ID, AEROSPACE_NOTARY_PASSWORD and AEROSPACE_NOTARY_TEAM_ID" > /dev/stderr
+    echo "Set AEROSPACE_NOTARY_PROFILE, or MACOS_NOTARY_APPLE_ID, MACOS_NOTARY_PASSWORD and MACOS_TEAM_ID" > /dev/stderr
     exit 1
 fi
 
@@ -78,8 +82,26 @@ if ! grep -q '"status" *: *"Accepted"' ".release/notary-result.json"; then
 fi
 
 # Bare Mach-O binaries can't hold a stapled ticket; Gatekeeper fetches the CLI's ticket online
-/usr/bin/xcrun stapler staple "$app"
-/usr/bin/xcrun stapler validate "$app"
+staple() {
+    local status=0
+    /usr/bin/xcrun stapler staple "$app" || status=$?
+    if test "$status" = 0; then
+        /usr/bin/xcrun stapler validate "$app"
+        return
+    fi
+    # GitHub runners lose the connection to api.apple-cloudkit.com (stapler exits with 68), and retries don't help.
+    # rcodesign fetches the same ticket without CFNetwork. spctl below checks the result
+    if test "$status" != 68 || test "${GITHUB_ACTIONS:-}" != true; then return "$status"; fi
+    echo "stapler can't reach CloudKit. Stapling with rcodesign"
+    local name=apple-codesign-0.22.0-macos-universal
+    /usr/bin/curl -fsSL --retry 3 -o ".release/$name.tar.gz" \
+        "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.22.0/$name.tar.gz"
+    echo "7031ee75ca2a55c558071701078517c05d959e012dd87833ac6b4a23c5ff52b9  .release/$name.tar.gz" | /usr/bin/shasum -a 256 -c -
+    /usr/bin/tar -xzf ".release/$name.tar.gz" -C .release
+    ".release/$name/rcodesign" staple "$app"
+}
+staple
+test -f "$app/Contents/CodeResources" # The stapled ticket
 /usr/sbin/spctl --assess --type execute --verbose=4 "$app"
 
 # Re-pack so the zip contains the stapled app

@@ -1,0 +1,74 @@
+name: release
+
+# Builds, signs (Developer ID), notarizes and publishes a release when a tag like v0.21.3-Repack.2 is pushed.
+# The body of the annotated tag becomes the description of the release.
+# Secrets are uploaded by ./script/setup-github-secrets.sh
+on:
+  push:
+    tags: [ 'v*-Repack.*' ]
+
+jobs:
+  release:
+    name: release
+    runs-on: macos-26
+    timeout-minutes: 90
+    permissions:
+      contents: write # Create the release
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check that the tag is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - run: ./.github/gh-actions-runner-xcode-select.sh
+      - run: brew install bash fish
+      - run: HOMEBREW_DISABLE_LOAD_FORMULA=1 brew update # Needed for swiftly :(
+      - run: brew install swiftly
+      - run: swiftly init --skip-install --assume-yes --verbose && swiftly install
+      - name: Import the Developer ID certificate
+        env:
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          p12="$RUNNER_TEMP/developer-id.p12"
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -hex 32)"
+          trap 'rm -f "$p12"' EXIT
+          (umask 077 && printf '%s' "$MACOS_P12_BASE64" | base64 -d > "$p12")
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$p12" -k "$keychain" -P "$MACOS_P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security find-identity -v -p codesigning "$keychain"
+      - name: Build, sign and notarize
+        env:
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          MACOS_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+          MACOS_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          MACOS_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+        run: ./script/build-signed-release.sh --build-version "${GITHUB_REF_NAME#v}"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # actions/checkout may replace the annotated tag with a lightweight one
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          zip=".release/AeroSpace-$GITHUB_REF_NAME.zip"
+          {
+              git for-each-ref --format='%(contents:body)' "refs/tags/$GITHUB_REF_NAME"
+              echo
+              echo "Installation: https://github.com/$GITHUB_REPOSITORY#installation"
+              echo
+              echo "SHA-256: \`$(shasum -a 256 "$zip" | cut -d' ' -f1)\`"
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" "$zip" --verify-tag --latest \
+              --title "AeroSpace Repack ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"
+      - name: Delete the signing keychain
+        if: ${{ always() }}
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+      - run: cat ./.release/build-cli.log ./.release/build-app.log ./.release/notary-result.json ./.release/notary-log.json || true
+        if: ${{ failure() }}
