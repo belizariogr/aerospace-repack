@@ -45,6 +45,9 @@ private let dockBundleId = "com.apple.dock"
 /// But e.g. the first change shows the Automation permission dialog that blocks until the user answers it
 private let layoutDockWaitTimeout: Duration = .seconds(1)
 private let retryAfterFailureTimeout: Duration = .seconds(5)
+/// For how long the change is resent if the Dock ignores it. See: ``setDockAutoHideAndVerify``
+private let ignoredDockChangeTimeout: Duration = .seconds(3)
+private let maxDockAreaUpdateAttempts = 2
 
 extension Workspace {
     /// Same as ``MonitorInfo/visibleRect`` of the workspace monitor, but includes the area of the Dock
@@ -235,6 +238,10 @@ func syncDockAutoHide(hideInvisibleWorkspaces: @MainActor () async -> Void) asyn
     updateVisibleDockRect()
     // nil if the Dock monitor is unknown (e.g. it was disconnected). Then the Dock is shown, and it's measured again
     let dockWorkspace = globalUnsortedMonitorInfos.first(where: isDockMonitor)?.visibleWorkspace
+    // macOS hides the Dock in native fullscreen Spaces on its own. Besides, windows of other Spaces are invisible to AeroSpace,
+    // so the workspace looks as if it didn't have tiling windows. Keep the Dock as is until the user leaves the Space
+    if let dockWorkspace, dockWorkspace == globalFocus.workspace,
+       globalFocus.windowOrNil?.parent is MacosFullscreenWindowsContainer { return }
     let target = await shouldAutoHideDock(dockWorkspace)
     // shouldAutoHideDock has a suspension point. Don't act on stale data
     if Task.isCancelled || dockAutoHideTask != nil || appliedDockAutoHide != current { return }
@@ -248,7 +255,7 @@ func syncDockAutoHide(hideInvisibleWorkspaces: @MainActor () async -> Void) asyn
     pendingDockAutoHide = target
     startDockAutoHideTask { @MainActor in
         let visibleFramesBefore = NSScreen.screens.map(\.visibleFrame)
-        switch await setDockAutoHide(target) {
+        switch await setDockAutoHideAndVerify(target) {
             case .success:
                 appliedDockAutoHide = target
                 lastDockAutoHideFailure = nil
@@ -450,6 +457,67 @@ private func newSetDockAutoHideProcess(_ value: Bool) -> Process {
 
 private enum SetDockAutoHideResult {
     case success, notAuthorized, failure
+}
+
+/// System Events always reports success, but the Dock misbehaves while macOS animates the transition between
+/// a native fullscreen Space and the desktop:
+/// 1. At first, the Dock ignores the change. Resend it until the Dock applies it
+/// 2. By the end of the transition, the Dock updates its preference, but not the screen area that it reserves
+///    (NSScreen.visibleFrame), so apps don't allow windows to take the space of the hidden Dock.
+///    Toggle the preference back and forth to make the Dock update the area
+@MainActor
+private func setDockAutoHideAndVerify(_ value: Bool) async -> SetDockAutoHideResult {
+    let result = await setDockAutoHideUntilApplied(value)
+    if result != .success { return result }
+    for _ in 0 ..< maxDockAreaUpdateAttempts {
+        if await waitForDockArea(isReserved: !value) { break }
+        for toggledValue in [!value, value] {
+            let result = await setDockAutoHideUntilApplied(toggledValue)
+            if result != .success { return result }
+        }
+    }
+    return .success
+}
+
+@MainActor
+private func setDockAutoHideUntilApplied(_ value: Bool) async -> SetDockAutoHideResult {
+    let deadline = ContinuousClock.now + ignoredDockChangeTimeout
+    while true {
+        let result = await setDockAutoHide(value)
+        if result != .success { return result }
+        if await waitForDockAutoHidePreference(value) { return .success }
+        if ContinuousClock.now >= deadline { return .failure }
+    }
+}
+
+/// The timeout is longer than the rest of the transition animation (~400ms), so that the Dock is toggled after it
+/// - Returns: false if the Dock didn't update the screen area that it reserves
+@MainActor
+private func waitForDockArea(isReserved: Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .milliseconds(500)
+    while isDockAreaReserved != isReserved {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return true
+}
+
+private var isDockAreaReserved: Bool {
+    globalUnsortedMonitorInfos.contains { monitor in
+        DockEdge.allCases.contains { dockEdgeRect($0, of: monitor).thickness >= minVisibleDockThickness }
+    }
+}
+
+/// Normally, the Dock updates its preference within a few milliseconds
+/// - Returns: false if the Dock ignored the change
+@MainActor
+private func waitForDockAutoHidePreference(_ value: Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .milliseconds(200)
+    while readDockPreference("autohide") as? Bool ?? false != value {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+    return true
 }
 
 private func setDockAutoHide(_ value: Bool) async -> SetDockAutoHideResult {
