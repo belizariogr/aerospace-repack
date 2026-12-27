@@ -443,6 +443,7 @@ auto-hide-dock = ['1', 'B']   # Only for the listed workspaces
 AeroSpace turns on Dock auto-hide and tiling windows of that workspace take the space that the Dock used to occupy.
 * Floating windows keep their size and position. They hide the Dock only when they overlap it.
 * Otherwise (e.g. the workspace on the monitor with the Dock is empty), AeroSpace shows the Dock.
+* Windows of invisible workspaces keep their size when the Dock is shown or hidden.
 * The Dock is also shown when AeroSpace quits.
 * When the config is loaded, AeroSpace turns off the macOS "Automatically hide and show the Dock" setting
 (AeroSpace manages it from now on), and sets the Dock `autohide-time-modifier` preference to `0` to make the Dock hide and show instantly.

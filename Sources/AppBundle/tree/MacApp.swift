@@ -180,6 +180,31 @@ final class MacApp: AbstractApp {
         }
     }
 
+    /// Moves the window unless its top left corner is already in the `area`.
+    ///
+    /// Setting the position isn't free of side effects, even if the position doesn't change: AppKit constrains the whole
+    /// frame to NSScreen.visibleFrame. So if the window was laid out while the Dock was hidden, and the Dock is visible now,
+    /// the window shrinks (and e.g. virtual machines change the resolution of the guest OS).
+    ///
+    /// AppKit may also adjust the position (e.g. it keeps the title bar on the screen). Such a window never gets into
+    /// the `area`, so the window isn't touched either if it's still where the same request has put it
+    func moveAxWindow(_ windowId: OpaqueWindowId, _ topLeft: Point, unlessAlreadyIn area: Rect) {
+        setFrameJobs.removeValue(forKey: windowId)?.cancel()
+        guard let nativeWindowId = nativeWindowId(of: windowId) else { return }
+        setFrameJobs[windowId] = withWindowAsync(windowId, .cancellable) { [axApp, windows] window, job in
+            let axWindow = windows.threadGuarded[nativeWindowId]
+            if let current = window.get(Ax.topLeftCornerAttr) {
+                if area.containsInclusive(current) { return }
+                if let last = axWindow?.lastMove, last.requested == topLeft && last.actual == current { return }
+            }
+            try job.checkCancellation()
+            try disableAnimations(app: axApp.threadGuarded, job) {
+                try setFrame(window, topLeft, nil, job)
+            }
+            axWindow?.lastMove = window.get(Ax.topLeftCornerAttr).map { (requested: topLeft, actual: $0) }
+        }
+    }
+
     func setAxFrameForTermination(_ windowId: OpaqueWindowId, _ topLeft: Point?, _ size: CGSize?) {
         setFrameJobs.removeValue(forKey: windowId)?.cancel()
         let semaphore = DispatchSemaphore(value: 0)
@@ -433,6 +458,8 @@ private final class AxWindow {
     let ax: AXUIElement
     // periphery:ignore
     private let axSubscriptions: [AxSubscription] // keep subscriptions in memory
+    /// See ``MacApp/moveAxWindow(_:_:unlessAlreadyIn:)``
+    var lastMove: (requested: Point, actual: Point)? = nil
 
     private init(windowId: UInt32, _ ax: AXUIElement, _ axSubscriptions: [AxSubscription]) {
         self.windowId = windowId

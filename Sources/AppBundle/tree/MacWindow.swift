@@ -4,8 +4,6 @@ import Common
 final class MacWindow: Window {
     let macApp: MacApp
     private var prevUnhiddenProportionalPositionInsideWorkspaceRect: Point?
-    /// How many times ``restoreSizeInCorner(_:isBackground:)`` restored the size since the window was hidden in the corner
-    private var backgroundSizeRestoreAttempts = 0
 
     @MainActor private init(
         _ id: OpaqueWindowId,
@@ -195,25 +193,25 @@ final class MacWindow: Window {
                 let onePixelOffset = macApp.appId == .zoom ? .zero : Point(x: 1, y: 1)
                 p = nodeMonitorInfo.hideInCornerRect.bottomRightCorner - onePixelOffset
         }
-        setAxFrame(p, size)
+        if let size {
+            setAxFrame(p, size)
+        } else {
+            // This function is called on every layout. Don't touch windows that are already hidden
+            macApp.moveAxWindow(windowId, p, unlessAlreadyIn: hiddenTopLeftCornerArea(p, nodeMonitorInfo.rect))
+        }
     }
 
     @MainActor
     var nativeWindowId: UInt32? { macApp.nativeWindowId(of: windowId) }
 
-    /// Apps resize windows while they are hidden in the corner. E.g. when the Dock is shown, apps shrink their windows
-    /// to the new visible frame. If the size was restored only when the window is already back on the screen,
-    /// the resize would be visible (e.g. a YouTube video in Chrome would jump). So the size is restored in the corner
+    /// Windows keep their size while they are hidden in the corner, but apps may still resize them on their own.
+    /// If the size was restored only when the window is already back on the screen, the resize would be visible
+    /// (e.g. a YouTube video in Chrome would jump). So the size is restored in the corner, right before the window is unhidden
     ///
     /// - Returns: true if the window had to be resized
-    ///
-    /// - Parameter isBackground: the window stays hidden (its workspace is invisible). It's done right after the app
-    ///   resized the window, so that the window comes back already in the right size. The app may refuse the size
-    ///   (e.g. if it doesn't allow windows to be taller than the visible frame), so the number of attempts is limited
     @MainActor
-    func restoreSizeInCorner(_ corner: OptimalHideCorner, isBackground: Bool = false) async throws -> Bool {
+    func restoreSizeInCorner(_ corner: OptimalHideCorner) async throws -> Bool {
         guard isHiddenInCorner else { return false }
-        if isBackground && backgroundSizeRestoreAttempts >= maxBackgroundSizeRestoreAttempts { return false }
         let targetSize: CGSize? = switch parent.map({ getChildParentRelation(child: self, parent: $0) }) {
             case .floatingWindow: lastFloatingSize
             case .tiling: lastAppliedLayoutPhysicalRect?.size
@@ -223,7 +221,6 @@ final class MacWindow: Window {
         if abs(size.width - targetSize.width) < 1 && abs(size.height - targetSize.height) < 1 { return false }
         // Check for isHiddenInCorner for the second time because of the suspension point above
         guard isHiddenInCorner else { return false }
-        if isBackground { backgroundSizeRestoreAttempts += 1 }
         try await hideInCorner(corner, size: targetSize)
         return true
     }
@@ -246,7 +243,6 @@ final class MacWindow: Window {
         }
 
         self.prevUnhiddenProportionalPositionInsideWorkspaceRect = nil
-        backgroundSizeRestoreAttempts = 0
     }
 
     /// Where ``unhideFromCorner`` is going to place the floating window. nil if the window isn't hidden in the corner
@@ -286,6 +282,27 @@ final class MacWindow: Window {
 
     override func getAxRect(_ cm: CancellationMode) async throws -> Rect? {
         try await macApp.getAxRect(windowId, cm)
+    }
+}
+
+/// Top left corners of a window that is hidden in the corner of the monitor.
+///
+/// Positions below the target are fine too (as long as they are on the same monitor): the target moves up and down
+/// together with the Dock size, and the window isn't worth moving because of that. See ``MacApp/moveAxWindow(_:_:unlessAlreadyIn:)``
+func hiddenTopLeftCornerArea(_ target: Point, _ monitorRect: Rect) -> Rect {
+    let tolerance: CGFloat = 0.5 // Apps may round the position
+    return Rect(
+        topLeftX: target.x - tolerance,
+        topLeftY: target.y - tolerance,
+        width: 2 * tolerance,
+        height: max(0, monitorRect.maxY - target.y) + tolerance,
+    )
+}
+
+extension Rect {
+    /// Unlike ``contains(_:)``, includes all the edges
+    func containsInclusive(_ point: Point) -> Bool {
+        minX <= point.x && point.x <= maxX && minY <= point.y && point.y <= maxY
     }
 }
 

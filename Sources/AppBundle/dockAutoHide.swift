@@ -17,18 +17,12 @@ import Common
 @MainActor private var pendingDockAutoHide: Bool? = nil
 /// The Dock change that is in progress. Layouts wait for it
 @MainActor private var dockAutoHideTask: Task<Void, Never>? = nil
-/// When the Dock was shown last time
-@MainActor private var lastDockShowTime: ContinuousClock.Instant? = nil
-/// When the Dock is shown, apps shrink their windows to the new visible frame. They don't do it instantly.
-/// Hidden windows are resized back only after that, otherwise apps would shrink them again
-private let appShrinkAfterDockShowTimeout: Duration = .seconds(1)
-
-/// Whether hidden windows can be resized back to their size. See ``appShrinkAfterDockShowTimeout``
-@MainActor var isDockSettledForHiddenWindowsResize: Bool {
-    if dockAutoHideTask != nil { return false } // Apps are about to resize windows anyway
-    guard let lastDockShowTime else { return true }
-    return ContinuousClock.now - lastDockShowTime >= appShrinkAfterDockShowTimeout
-}
+/// Set when the Dock is about to be shown. See ``appKitConstrainDelay``
+@MainActor private var showDockNotBefore: ContinuousClock.Instant? = nil
+/// After a window is moved via the accessibility API, AppKit constrains its frame to NSScreen.visibleFrame twice:
+/// right away, and once again ~100ms later. If the Dock is shown in between, the window that has just been hidden
+/// in the corner shrinks. Windows that weren't moved recently keep their size when the Dock is shown
+private let appKitConstrainDelay: Duration = .milliseconds(200)
 /// Set when a layout stopped waiting for ``dockAutoHideTask``. The layout must be redone once the task is done
 @MainActor private var isRelayoutNeededAfterDockAutoHideTask: Bool = false
 /// Set when AeroSpace isn't allowed to control the Dock (Automation permission is denied). Reset on config reload
@@ -158,9 +152,9 @@ extension MonitorInfo {
     /// but it also excludes the area of the Dock if AeroSpace auto-hid it.
     ///
     /// The Dock is shown when the user switches to a workspace that doesn't need the Dock to be hidden (e.g. an empty one).
-    /// If the windows of the previous workspace were hidden in the area that the Dock is about to occupy,
-    /// apps would move them out of the Dock area, onto the visible part of the screen (or even onto another monitor).
-    /// The hidden window would show up out of nowhere
+    /// The windows of the previous workspace must already be in the right corner at that moment, because moving them while
+    /// the Dock is visible makes apps shrink them and push them out of the Dock area, onto the visible part of the screen
+    /// (or even onto another monitor). See ``MacApp/moveAxWindow(_:_:unlessAlreadyIn:)``
     @MainActor
     var hideInCornerRect: Rect {
         let visibleRect = visibleRect
@@ -220,9 +214,9 @@ private func isDockAutoHiddenByAeroSpace(for workspace: Workspace) -> Bool {
 /// It waits until the Dock state is applied. Apps don't allow windows to be taller than NSScreen.visibleFrame,
 /// so if windows were laid out while the Dock is still visible, apps would shrink them.
 ///
-/// - Parameter hideInvisibleWorkspaces: called before the Dock is shown. When the Dock is shown, apps shrink their windows
-///   to the new visible frame. Windows of the workspace that has just become invisible must be hidden in the corner
-///   (which records their size) before that, so that they get their size back when the workspace becomes visible again
+/// - Parameter hideInvisibleWorkspaces: called before the Dock is shown. Must return only once the windows are really moved.
+///   Windows that are moved while the Dock is visible are shrunk to the visible frame. Windows of the workspace that has
+///   just become invisible must be hidden in the corner before that, so that they keep their size
 @MainActor
 func syncDockAutoHide(hideInvisibleWorkspaces: @MainActor () async -> Void) async {
     if isUnitTest { return }
@@ -241,17 +235,45 @@ func syncDockAutoHide(hideInvisibleWorkspaces: @MainActor () async -> Void) asyn
     // macOS hides the Dock in native fullscreen Spaces on its own. Besides, windows of other Spaces are invisible to AeroSpace,
     // so the workspace looks as if it didn't have tiling windows. Keep the Dock as is until the user leaves the Space
     if let dockWorkspace, dockWorkspace == globalFocus.workspace,
-       globalFocus.windowOrNil?.parent is MacosFullscreenWindowsContainer { return }
+       globalFocus.windowOrNil?.parent is MacosFullscreenWindowsContainer
+    {
+        showDockNotBefore = nil
+        return
+    }
     let target = await shouldAutoHideDock(dockWorkspace)
     // shouldAutoHideDock has a suspension point. Don't act on stale data
     if Task.isCancelled || dockAutoHideTask != nil || appliedDockAutoHide != current { return }
-    if target == current { return }
-
-    if !target {
-        await hideInvisibleWorkspaces()
-        // hideInvisibleWorkspaces has a suspension point. Don't act on stale data
-        if Task.isCancelled || dockAutoHideTask != nil || appliedDockAutoHide != current { return }
+    if target == current {
+        showDockNotBefore = nil
+        return
     }
+
+    // When the Dock is about to be shown, only tiling windows depend on the new visible frame (they must not overlap the Dock).
+    // If the workspace of the Dock monitor doesn't have them (e.g. the user switched to an empty workspace),
+    // there is nothing to wait for
+    let workspacesUnderDock = dockWorkspace.map { [$0] } ?? Workspace.all.filter(\.isVisible)
+    let isLayoutDependentOnDock = target || !workspacesUnderDock.allSatisfy(\.rootTilingContainer.isEffectivelyEmpty)
+
+    // If AeroSpace is disabled, no windows are hidden, and there won't be another layout to show the Dock
+    if !target && TrayMenuModel.shared.isEnabled {
+        if showDockNotBefore == nil {
+            await hideInvisibleWorkspaces()
+            // hideInvisibleWorkspaces has a suspension point. Don't act on stale data
+            if Task.isCancelled || dockAutoHideTask != nil || appliedDockAutoHide != current { return }
+            let deadline = ContinuousClock.now + appKitConstrainDelay
+            showDockNotBefore = deadline
+            Task.startUnstructured { @MainActor in
+                try? await Task.sleep(until: deadline)
+                if showDockNotBefore == deadline { scheduleCancellableCompleteRefreshSession(.dockAutoHide) }
+            }
+        }
+        if let deadline = showDockNotBefore, ContinuousClock.now < deadline {
+            if !isLayoutDependentOnDock { return } // The scheduled refresh session will show the Dock
+            try? await Task.sleep(until: deadline)
+            if Task.isCancelled || dockAutoHideTask != nil || appliedDockAutoHide != current { return }
+        }
+    }
+    showDockNotBefore = nil
     pendingDockAutoHide = target
     startDockAutoHideTask { @MainActor in
         let visibleFramesBefore = NSScreen.screens.map(\.visibleFrame)
@@ -261,15 +283,6 @@ func syncDockAutoHide(hideInvisibleWorkspaces: @MainActor () async -> Void) asyn
                 lastDockAutoHideFailure = nil
                 await waitForVisibleFramesChange(from: visibleFramesBefore)
                 refreshMonitorInfos()
-                if !target {
-                    // Resize the hidden windows back once apps have shrunk them
-                    let showTime = ContinuousClock.now
-                    lastDockShowTime = showTime
-                    Task.startUnstructured { @MainActor in
-                        try? await Task.sleep(for: appShrinkAfterDockShowTimeout)
-                        if lastDockShowTime == showTime { scheduleCancellableCompleteRefreshSession(.dockAutoHide) }
-                    }
-                }
             case .notAuthorized:
                 isDockAutomationBroken = true
                 appliedDockAutoHide = nil
@@ -283,11 +296,7 @@ func syncDockAutoHide(hideInvisibleWorkspaces: @MainActor () async -> Void) asyn
         }
         pendingDockAutoHide = nil
     }
-    // When the Dock is about to be shown, only tiling windows depend on the new visible frame (they must not overlap the Dock).
-    // If the workspace of the Dock monitor doesn't have them (e.g. the user switched to an empty workspace),
-    // there is nothing to wait for
-    let workspacesUnderDock = dockWorkspace.map { [$0] } ?? Workspace.all.filter(\.isVisible)
-    if !target && workspacesUnderDock.allSatisfy(\.rootTilingContainer.isEffectivelyEmpty) {
+    if !isLayoutDependentOnDock {
         isRelayoutNeededAfterDockAutoHideTask = true // Lay out against the new visible frame once the Dock is shown
         return
     }
